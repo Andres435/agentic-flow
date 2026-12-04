@@ -32,6 +32,8 @@ node hooks/tests/context-usage.test.js
 | `session-sweep.test.js` | `core/session-context.js` `maybeSweep`, `core/pwsh.js` | Once-per-UTC-day detached `Clear-WorkflowScratch.ps1`; `TMO_SKIP_SWEEP=1` skips; a failing spawn never throws; packet output unchanged |
 | `hooks-manifest.test.js` | root `hooks.json` (Cursor) | Every matcher compiles with no control character (a JSON `` is a backspace) and fires on the commands its hook guards |
 | `context-usage.test.js` | `core/context-usage.js`, Claude Stop and Antigravity Stop hooks, Codex PostModelRequest | Measured transcript/token usage; per-session record |
+| `impacted-tests.test.js` | `core/impacted-tests.js`, called by `git-hooks/pre-push` after `Assert-AgenticFlow` | Runs `Select-ImpactedTests.ps1 -Root <clone> -Run` with streamed output and a 20-minute timeout; a test failure or timeout blocks the push; git's hook variables are cleared for the run; tests run only when the pushed commit is HEAD; a delete-only push passes; no pwsh or no selector skips (CI still runs the tests) |
+| `hook-io.test.js` | `core/hook-io.js` | Stdin reaches the adapter whole (large and empty input); the `WI<n>` lookup skips empty values and needs four or more digits |
 | `adapters/codex/hooks/tests/codex-hooks.test.js` | Codex SessionStart and PostModelRequest adapters | Plugin wiring, shared packet output, fail-open behavior, validated input usage, zero, absent, invalid, and failed usage |
 | `adapters/antigravity/hooks/tests/antigravity-hooks.test.js` | Antigravity Stop adapter | Plugin wiring, measured transcript usage, and fail-open behavior |
 

@@ -5,13 +5,9 @@
 // and stored in the same file Set-TicketCtxPct.ps1 reads. Never blocks.
 
 const { record, fromTranscript } = require("../../../hooks/core/context-usage.js");
+const { readStdin } = require("../../../hooks/core/hook-io.js");
 
-let raw = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  raw += chunk;
-});
-process.stdin.on("end", () => {
+readStdin((raw) => {
   try {
     const input = JSON.parse(raw || "{}");
     const transcriptPath = input.transcriptPath || input.transcript_path;

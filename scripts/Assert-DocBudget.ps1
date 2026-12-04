@@ -13,7 +13,7 @@
       SKILL.md           <= 500 lines
       commands/*.md      <=  40 lines  (shims only; body lives in skills/)
       _shared/*.md       <= 150 lines  (cross-phase contracts; phase-only docs live in skill references/)
-      environments/*.md  <= 120 lines
+      environments/**/*.md  <= 120 lines (integrations/ cards included)
       rules/*.mdc        <= 120 lines  (stub rules <= 60; triggered convention rules <= 120)
       adapters/claude/model-usage.md <= 70 lines (always-on import into every Claude session)
 
@@ -59,7 +59,7 @@ $budgets = @(
     @{ RelDir = 'skills';       Filter = 'SKILL.md';    Recurse = $true;  Budget = 500 }
     @{ RelDir = 'skills';       Filter = '*.md';       Recurse = $true;  Budget = 500; PathLike = '*/playbooks/*' }
     @{ RelDir = '_shared';      Filter = '*.md';     Recurse = $false; Budget = 150 }
-    @{ RelDir = 'environments'; Filter = '*.md';     Recurse = $false; Budget = 120 }
+    @{ RelDir = 'environments'; Filter = '*.md';     Recurse = $true;  Budget = 120 }
     @{ RelDir = 'agents';       Filter = '*.md';     Recurse = $false; Budget = 150 }
     # Single-file budget: this doc is `@`-imported into every Claude Code session
     # (see CLAUDE.md), unlike the rest of adapters/*, which the blanket 'adapters/*'
@@ -254,7 +254,7 @@ foreach ($v in ($violations | Sort-Object Over -Descending)) {
     Write-Host ("  {0,-60} {1,5} {2}  (budget {3}, over by {4})" -f $v.File, $v.Lines, $unit, $v.Budget, $v.Over) -ForegroundColor $color
 }
 Write-Host "  Move over-budget detail to skill references/ or split into slices." -ForegroundColor DarkGray
-Write-Host "  Budgets: SKILL.md <=500, commands/*.md <=40, _shared/*.md <=150, environments/*.md <=120, rules/*.mdc <=120, adapters/claude/model-usage.md <=70 lines;" -ForegroundColor DarkGray
+Write-Host "  Budgets: SKILL.md <=500, commands/*.md <=40, _shared/*.md <=150, environments/**/*.md <=120, rules/*.mdc <=120, adapters/claude/model-usage.md <=70 lines;" -ForegroundColor DarkGray
 Write-Host "  always-loaded set <=$alwaysCap words per IDE, skills/*/references <=$refCap words (unless sliced), start-ticket before approval <=$startCap words" -ForegroundColor DarkGray
 
 if ($WarnOnly) { exit 0 }

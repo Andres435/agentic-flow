@@ -2,16 +2,51 @@
 "use strict";
 
 // Git pre-push (core.hooksPath = hooks/git-hooks, set by scripts/machine/Install-GitPushHook.ps1).
-// git runs this from the top level of the repo being pushed.
+// git runs this from the top level of the repo being pushed. A push that only deletes remote
+// refs sends no commit, so it passes with no check. Otherwise Assert-AgenticFlow first, then
+// only the Pester files the pushed changes can reach (core/impacted-tests.js), when the pushed
+// commit is the checked-out HEAD.
 
+const fs = require("fs");
 const path = require("path");
+const { spawnSync } = require("child_process");
 const { runAssert, denyMessage, workflowRoot } = require("../core/push-gate.js");
+const { runImpactedTests, checkPushedIsHead, onlyDeletes } = require("../core/impacted-tests.js");
+
+let stdinText = "";
+try {
+  stdinText = fs.readFileSync(0, "utf8");
+} catch {
+  // no stdin: treated as nothing pushed
+}
+if (onlyDeletes(stdinText)) {
+  process.stderr.write("Push gate skipped: this push only deletes remote refs, so no commit leaves the machine.\n");
+  process.exit(0);
+}
 
 const root = workflowRoot(process.cwd()) || path.join(__dirname, "..", "..");
 const result = runAssert(root);
-if (result.ok) {
-  if (result.output) process.stderr.write(result.output + "\n");
+if (!result.ok) {
+  process.stderr.write(denyMessage(result.output, result) + "\n");
+  process.exit(1);
+}
+if (result.output) process.stderr.write(result.output + "\n");
+
+const head = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 });
+const scope = checkPushedIsHead(stdinText, head.status === 0 ? head.stdout : "");
+if (!scope.run) {
+  process.stderr.write("Affected Pester tests skipped: " + scope.reason + ". Main CI runs the full suite.\n");
   process.exit(0);
 }
-process.stderr.write(denyMessage(result.output) + "\n");
-process.exit(1);
+
+const tests = runImpactedTests(root);
+if (tests.skipped) {
+  process.stderr.write("Affected Pester tests skipped: " + tests.reason + ". CI still runs them.\n");
+} else if (!tests.ok) {
+  process.stderr.write(
+    "Push blocked: " + tests.reason + ". Fix them, then push again " +
+      "(pwsh ./scripts/ticket/Select-ImpactedTests.ps1 -Run re-runs the same set).\n"
+  );
+  process.exit(1);
+}
+process.exit(0);
