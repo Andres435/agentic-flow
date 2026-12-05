@@ -114,7 +114,7 @@ test("pushedShas reads local shas from pre-push stdin and drops deletes", () => 
 
 test("onlyDeletes: true only when every pushed ref is a delete", () => {
   const del = (ref) => "(delete) " + Z + " refs/heads/" + ref + " " + B + "\n";
-  assert.strictEqual(onlyDeletes(del("a") + del("b").replace("\n", "\r\n")), true, "two deletes");
+  assert.strictEqual(onlyDeletes(del("a") + del("b").replaceAll("\n", "\r\n")), true, "two deletes");
   assert.strictEqual(onlyDeletes(del("a") + "refs/heads/x " + A + " refs/heads/x " + Z + "\n"), false, "delete plus a push");
   assert.strictEqual(onlyDeletes("refs/heads/x " + A + " refs/heads/x " + Z + "\n"), false, "a push");
   assert.strictEqual(onlyDeletes(""), false, "nothing on stdin is not a delete");
