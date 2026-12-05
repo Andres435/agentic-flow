@@ -14,6 +14,9 @@ const path = require("path");
 
 const HOOK = path.join(__dirname, "..", "..", "adapters", "cursor", "hooks", "git-push-agentic-flow.js");
 const WORKFLOW_ROOT = path.resolve(__dirname, "..", "..");
+// Scratch repos that run workflow scripts stay under the clone (ThreatLocker only lets .ps1 files run inside the repos).
+const TEST_TMP_ROOT = path.join(WORKFLOW_ROOT, "tmp", "hook-tests");
+fs.mkdirSync(TEST_TMP_ROOT, { recursive: true });
 const { pushDirs, workflowRoot } = require("../core/push-gate.js");
 
 // A throwaway git repo that is not the workflow repo (stands in for a product repo).
@@ -249,6 +252,233 @@ testNeedsPwsh("denies a ticket-branch push whose work has no verify receipt (pre
   }
 });
 
+// One Assert-AgenticFlow run per push. A clone whose core.hooksPath is its own hooks/git-hooks
+// gets the assert from git's pre-push, so the IDE gate skips it; unset or elsewhere, the gate
+// runs it. The fixture's assert fails and counts its runs; its pre-push is a shim onto the real one.
+const { gate } = require("../core/push-gate.js");
+const { gitRunsHook, hookRunnable } = require("../core/git-target.js");
+const REAL_PRE_PUSH = path.join(WORKFLOW_ROOT, "hooks", "git-hooks", "pre-push");
+const COUNTING = fs.mkdtempSync(path.join(TEST_TMP_ROOT, "counting-flow-"));
+const REMOTE = fs.mkdtempSync(path.join(TEST_TMP_ROOT, "counting-remote-"));
+const RUNS = path.join(COUNTING, ".git", "assert-runs.txt");
+spawnSync("git", ["-C", REMOTE, "init", "-q", "--bare"]);
+spawnSync("git", ["-C", COUNTING, "init", "-q", "-b", "main"]);
+fs.mkdirSync(path.join(COUNTING, ".claude-plugin"), { recursive: true });
+fs.writeFileSync(path.join(COUNTING, ".claude-plugin", "plugin.json"), "{}\n");
+fs.mkdirSync(path.join(COUNTING, "scripts", "ticket"), { recursive: true });
+fs.writeFileSync(
+  path.join(COUNTING, "scripts", "ticket", "Assert-AgenticFlow.ps1"),
+  "param([string]$Root)\nAdd-Content -LiteralPath (Join-Path $Root '.git/assert-runs.txt') -Value 'run'\n" +
+    "Write-Output '[FAIL] Agentic flow: 1 violation(s): fixture-violation'\nexit 1\n"
+);
+fs.mkdirSync(path.join(COUNTING, "hooks", "git-hooks"), { recursive: true });
+fs.writeFileSync(
+  path.join(COUNTING, "hooks", "git-hooks", "pre-push"),
+  "#!/usr/bin/env node\nrequire(" + JSON.stringify(REAL_PRE_PUSH) + ");\n"
+);
+// Executable: outside Windows git skips a hook file without the execute bit.
+fs.chmodSync(path.join(COUNTING, "hooks", "git-hooks", "pre-push"), 0o755);
+spawnSync("git", ["-C", COUNTING, "add", "-A"]);
+spawnSync("git", ["-C", COUNTING, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "init"]);
+spawnSync("git", ["-C", COUNTING, "remote", "add", "origin", REMOTE]);
+const ELSEWHERE_HOOKS = fs.mkdtempSync(path.join(TEST_TMP_ROOT, "hooks-elsewhere-"));
+fs.writeFileSync(path.join(ELSEWHERE_HOOKS, "pre-push"), "#!/bin/sh\nexit 0\n");
+fs.chmodSync(path.join(ELSEWHERE_HOOKS, "pre-push"), 0o755);
+
+function setHooksPath(value) {
+  if (value) spawnSync("git", ["-C", COUNTING, "config", "core.hooksPath", value]);
+  else spawnSync("git", ["-C", COUNTING, "config", "--unset", "core.hooksPath"]);
+}
+function assertRuns() {
+  return fs.existsSync(RUNS) ? fs.readFileSync(RUNS, "utf8").split(/\r?\n/).filter(Boolean).length : 0;
+}
+const call = (args, opts) => ({ dir: COUNTING, args: args || "", opts: opts || "" });
+
+test("hookRunnable: a hook without the execute bit is not runnable outside Windows", () => {
+  const dir = fs.mkdtempSync(path.join(TEST_TMP_ROOT, "hook-mode-"));
+  const file = path.join(dir, "pre-push");
+  fs.writeFileSync(file, "#!/bin/sh\nexit 0\n");
+  try {
+    assert.strictEqual(hookRunnable(path.join(dir, "missing")), false, "missing file");
+    assert.strictEqual(hookRunnable(file, "win32"), true, "Git for Windows runs any hook file");
+    fs.chmodSync(file, 0o755);
+    assert.strictEqual(hookRunnable(file, "linux"), true, "executable");
+    if (process.platform !== "win32") {
+      // Windows has no execute bit to clear; the ubuntu CI leg checks this case.
+      fs.chmodSync(file, 0o644);
+      assert.strictEqual(hookRunnable(file, "linux"), false, "not executable: git would skip it");
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gitRunsHook: true only when hooksPath is this clone's hooks/git-hooks and the call keeps hooks", () => {
+  try {
+    setHooksPath(null);
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call()), false, "unset");
+    setHooksPath(ELSEWHERE_HOOKS);
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call()), false, "elsewhere");
+    setHooksPath("hooks/git-hooks");
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call("origin HEAD")), true, "relative");
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call("--no-verify origin HEAD")), false, "--no-verify");
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call("--no-ver")), false, "--no-verify prefix");
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call("", "-c core.hooksPath=/dev/null")), false, "-c override");
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-commit", call()), false, "hook file missing");
+    setHooksPath(path.join(COUNTING, "hooks", "git-hooks").split(path.sep).join("/"));
+    assert.strictEqual(gitRunsHook(COUNTING, "pre-push", call()), true, "absolute");
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+test("hooksPath = hooks/git-hooks: the IDE gate leaves the assert to git's pre-push", () => {
+  setHooksPath("hooks/git-hooks");
+  try {
+    const started = Date.now();
+    assert.strictEqual(gate("git push origin main", COUNTING), null);
+    assert.strictEqual(assertRuns(), 0, "the gate must not run the assert itself");
+    assert.ok(Date.now() - started < 5000, "should not have spawned the PowerShell assert");
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+testNeedsPwsh("hooksPath = hooks/git-hooks: Claude hook + git push run the assert once, and git still blocks", () => {
+  setHooksPath("hooks/git-hooks");
+  fs.rmSync(RUNS, { force: true });
+  try {
+    const out = runHook(
+      { tool_name: "Bash", tool_input: { command: "git push origin main" }, hook_event_name: "PreToolUse", cwd: COUNTING },
+      [],
+      60000
+    );
+    assert.strictEqual(out.stdout, "", "the Claude hook should stay silent, got: " + out.stdout);
+    const pushed = spawnSync("git", ["-C", COUNTING, "push", "origin", "main"], { encoding: "utf8", timeout: 120000 });
+    assert.notStrictEqual(pushed.status, 0, "git's pre-push should have blocked the push");
+    assert.match(String(pushed.stderr), /fixture-violation/);
+    assert.strictEqual(assertRuns(), 1, "one assert run per push");
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+testNeedsPwsh("hooksPath = hooks/git-hooks but --no-verify: the IDE gate runs the assert and denies", () => {
+  setHooksPath("hooks/git-hooks");
+  try {
+    const failed = gate("git push --no-verify origin main", COUNTING);
+    assert.ok(failed && !failed.ok, "expected the gate to fail");
+    assert.match(failed.output, /fixture-violation/);
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+testNeedsPwsh("hooksPath unset: the IDE gate runs the assert and denies", () => {
+  fs.rmSync(RUNS, { force: true });
+  const failed = gate("git push origin main", COUNTING);
+  assert.ok(failed && !failed.ok, "expected the gate to fail");
+  assert.match(failed.output, /fixture-violation/);
+  assert.strictEqual(assertRuns(), 1);
+});
+
+testNeedsPwsh("hooksPath pointing elsewhere: the IDE gate runs the assert and denies", () => {
+  setHooksPath(ELSEWHERE_HOOKS);
+  try {
+    const failed = gate("git push origin main", COUNTING);
+    assert.ok(failed && !failed.ok, "expected the gate to fail");
+    assert.match(failed.output, /fixture-violation/);
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+// git's pre-push on a push that only deletes remote refs: no commit leaves, so no gate runs,
+// even though this fixture's assert would fail. A push that also sends a commit is still gated.
+function remoteHas(ref) {
+  return spawnSync("git", ["-C", REMOTE, "rev-parse", "--verify", "-q", ref]).status === 0;
+}
+
+test("git pre-push: a delete-only push goes through without running the assert", () => {
+  setHooksPath(null);
+  for (const b of ["gone-a", "gone-b"]) spawnSync("git", ["-C", COUNTING, "push", "-q", "origin", "main:refs/heads/" + b]);
+  assert.ok(remoteHas("refs/heads/gone-a") && remoteHas("refs/heads/gone-b"), "fixture branches pushed");
+  setHooksPath("hooks/git-hooks");
+  fs.rmSync(RUNS, { force: true });
+  try {
+    const pushed = spawnSync("git", ["-C", COUNTING, "push", "origin", "--delete", "gone-a", "gone-b"], {
+      encoding: "utf8",
+      timeout: 60000,
+    });
+    assert.strictEqual(pushed.status, 0, "delete-only push should pass, stderr: " + pushed.stderr);
+    assert.match(String(pushed.stderr), /only deletes remote refs/);
+    assert.strictEqual(assertRuns(), 0, "the assert must not run for a delete-only push");
+    assert.ok(!remoteHas("refs/heads/gone-a") && !remoteHas("refs/heads/gone-b"), "both branches deleted");
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+testNeedsPwsh("git pre-push: a delete pushed together with a commit still runs the assert and blocks", () => {
+  setHooksPath(null);
+  spawnSync("git", ["-C", COUNTING, "push", "-q", "origin", "main:refs/heads/gone-c"]);
+  setHooksPath("hooks/git-hooks");
+  fs.rmSync(RUNS, { force: true });
+  try {
+    const pushed = spawnSync("git", ["-C", COUNTING, "push", "origin", "main:refs/heads/kept", ":refs/heads/gone-c"], {
+      encoding: "utf8",
+      timeout: 120000,
+    });
+    assert.notStrictEqual(pushed.status, 0, "a push that sends a commit must stay gated");
+    assert.match(String(pushed.stderr), /fixture-violation/);
+    assert.strictEqual(assertRuns(), 1);
+    assert.ok(remoteHas("refs/heads/gone-c"), "the blocked push deleted nothing");
+  } finally {
+    setHooksPath(null);
+  }
+});
+
+// A gate spawn that hits its timeout still blocks, but says it timed out: it found no violation.
+const { runAssert, denyMessage, GATE_TIMEOUT_MS } = require("../core/push-gate.js");
+const pwshHost = () => "pwsh";
+const spawnError = (code, message) => () => ({ error: Object.assign(new Error(message), { code }), stdout: "", stderr: "" });
+
+test("runAssert: a timed-out spawn blocks and reports a timeout, not violations", () => {
+  let seenTimeout = null;
+  const r = runAssert(COUNTING, {
+    findHost: pwshHost,
+    spawn: (cmd, args, opts) => {
+      seenTimeout = opts.timeout;
+      return spawnError("ETIMEDOUT", "spawnSync pwsh ETIMEDOUT")();
+    },
+  });
+  assert.strictEqual(seenTimeout, GATE_TIMEOUT_MS);
+  assert.strictEqual(r.ok, false, "a timeout still fails closed");
+  assert.strictEqual(r.timedOut, true);
+  const msg = denyMessage(r.output, r);
+  assert.match(msg, /Assert-AgenticFlow\.ps1 timed out after 120 s/);
+  assert.match(msg, /no violation was found or ruled out/);
+  assert.doesNotMatch(msg, /agentic-flow checks failed/);
+});
+
+test("runAssert: another spawn error keeps the failed-checks wording", () => {
+  const r = runAssert(COUNTING, { findHost: pwshHost, spawn: spawnError("ENOENT", "spawnSync pwsh ENOENT") });
+  assert.strictEqual(r.ok, false);
+  assert.ok(!r.timedOut);
+  assert.match(denyMessage(r.output, r), /agentic-flow checks failed[\s\S]*ENOENT/);
+});
+
+test("runAssert: a passing or failing exit is not a timeout", () => {
+  const pass = runAssert(COUNTING, { findHost: pwshHost, spawn: () => ({ status: 0, stdout: "[PASS]", stderr: "" }) });
+  assert.deepStrictEqual(pass, { ok: true, output: "[PASS]" });
+  const fail = runAssert(COUNTING, { findHost: pwshHost, spawn: () => ({ status: 1, stdout: "[FAIL] x", stderr: "" }) });
+  assert.strictEqual(fail.ok, false);
+  assert.ok(!fail.timedOut);
+});
+
+fs.rmSync(COUNTING, { recursive: true, force: true });
+fs.rmSync(REMOTE, { recursive: true, force: true });
+fs.rmSync(ELSEWHERE_HOOKS, { recursive: true, force: true });
 fs.rmSync(OTHER_REPO, { recursive: true, force: true });
 fs.rmSync(FAILING_FLOW, { recursive: true, force: true });
 fs.rmSync(TICKET_REPO, { recursive: true, force: true });

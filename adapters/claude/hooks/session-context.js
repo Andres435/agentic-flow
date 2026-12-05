@@ -8,6 +8,7 @@
 
 const fs = require("fs");
 const { buildPacket } = require("../../../hooks/core/session-context.js");
+const { readStdin } = require("../../../hooks/core/hook-io.js");
 
 function exportEnv(env) {
   const file = process.env.CLAUDE_ENV_FILE;
@@ -18,12 +19,7 @@ function exportEnv(env) {
   if (lines.length) fs.appendFileSync(file, lines.join("\n") + "\n");
 }
 
-let raw = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  raw += chunk;
-});
-process.stdin.on("end", () => {
+readStdin((raw) => {
   try {
     const input = JSON.parse(raw || "{}");
     const packet = buildPacket([input.cwd, process.env.CLAUDE_PROJECT_DIR, process.cwd()]);

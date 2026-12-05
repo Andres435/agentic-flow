@@ -9,11 +9,15 @@
  *         workflow repo clone. Ticket manifests, plans and the ledger never enter git.
  *   ask   a commit in a product repo whose message has no work-item id.
  *   allow everything else. Workflow-repo commits carry no ticket, so they are not asked.
+ *
+ * In a workflow clone whose core.hooksPath is its own hooks/git-hooks, git's pre-commit
+ * runs the secret scan and the staged-plans check and still blocks, so this guard leaves both
+ * to git (unless the commit passes --no-verify / -n) and each runs once per commit.
  */
 
 const fs = require("fs");
 const path = require("path");
-const { gitCalls, workflowRoot, stagedUserPlans, unquote } = require("./git-target.js");
+const { gitCalls, workflowRoot, gitRunsHook, stagedUserPlans, unquote } = require("./git-target.js");
 const { detectTicket, loadProfile } = require("./session-context.js");
 const { scanRepo, describe: describeSecrets } = require("./secret-scan.js");
 
@@ -71,15 +75,21 @@ function decide(event) {
   // Secrets: any repo, not just this one. A git add in the same command or commit -a means
   // unstaged edits are about to be recorded too.
   const addsFirst = gitCalls(command, cwd, "add").length > 0;
+  // Workflow clones whose git pre-commit runs the secret scan and the plans check for this call.
+  const byGit = new Set();
+  for (const call of commits) {
+    const root = workflowRoot(call.dir);
+    if (root && gitRunsHook(root, "pre-commit", call)) byGit.add(call);
+  }
   for (const call of commits) {
     const all = /(?:^|\s)(?:-[a-zA-Z]*a[a-zA-Z]*|--all)(?=\s|$)/.test(String(call.args || ""));
-    const hits = scanRepo(call.dir, addsFirst || all);
+    const hits = byGit.has(call) ? [] : scanRepo(call.dir, addsFirst || all);
     if (hits.length) return { action: "deny", reason: describeSecrets(hits) };
   }
 
   for (const call of commits) {
     const root = workflowRoot(call.dir);
-    if (!root) continue;
+    if (!root || byGit.has(call)) continue;
     const staged = stagedUserPlans(root);
     if (staged.length) {
       return {

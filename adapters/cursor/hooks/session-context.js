@@ -7,13 +7,9 @@
 // hooks in this session (TMO_TICKET / TMO_MODE / TMO_ROOT / TMO_PROFILE / ...).
 
 const { buildPacket } = require("../../../hooks/core/session-context.js");
+const { readStdin } = require("../../../hooks/core/hook-io.js");
 
-let raw = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  raw += chunk;
-});
-process.stdin.on("end", () => {
+readStdin((raw) => {
   try {
     const input = JSON.parse(raw || "{}");
     const roots = Array.isArray(input.workspace_roots) ? input.workspace_roots : [];

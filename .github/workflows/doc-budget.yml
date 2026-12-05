@@ -1,19 +1,37 @@
 name: Agentic flow
 
+# Pull requests run only the Pester files the change reaches; a push to main runs everything.
+# Running the full ubuntu + windows suite on every PR and again on the merge cost about 85
+# billed minutes per PR (windows bills 2x) and used up the private repo's monthly Actions
+# minutes. workflow_dispatch runs everything on demand.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run every Pester file (ubuntu and windows)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
+# A new push to the same PR, or a newer merge to main, cancels the run it supersedes
+# (the newer main run covers the older merge's tree too).
+concurrency:
+  group: agentic-flow-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  agentic-flow:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+  ubuntu:
+    name: agentic-flow (ubuntu-latest)
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.select.outputs.tests }}
+      count: ${{ steps.select.outputs.count }}
+      hooks: ${{ steps.hooks.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,23 +42,55 @@ jobs:
         with:
           node-version: '24'
 
+      # Doc-sync base: a push compares against the previous head; a pull request uses
+      # GITHUB_BASE_REF (origin/<base>), which fetch-depth: 0 makes available.
       - name: Assert agentic flow (fail-closed)
         shell: pwsh
         env:
-          # Doc-sync base: a push compares against the previous head; a pull request uses
-          # GITHUB_BASE_REF (origin/<base>), which fetch-depth: 0 makes available.
           DOCSYNC_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: ./scripts/ticket/Assert-AgenticFlow.ps1
 
-      - name: Script Pester tests
+      # A pull request runs only the Pester files the change can reach (scripts/README.md,
+      # Select-ImpactedTests); a docs-only PR selects none. A push to main, or
+      # workflow_dispatch with full=true, selects all.
+      - name: Select impacted Pester tests
+        id: select
         shell: pwsh
+        env:
+          FULL: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full) }}
+        run: |
+          $sel = @{ GitHubOutput = $true }
+          if ($env:FULL -eq 'true') { $sel.All = $true }
+          ./scripts/ticket/Select-ImpactedTests.ps1 @sel
+
+      - name: Hook files changed?
+        id: hooks
+        shell: pwsh
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          $changed = $env:EVENT -ne 'pull_request'
+          if (-not $changed) {
+            $files = @(git diff --name-only "origin/$($env:GITHUB_BASE_REF)...HEAD")
+            if ($LASTEXITCODE -ne 0) { throw 'git diff against the PR base failed' }
+            $changed = [bool]@($files | Where-Object { $_ -match '^(hooks/|hooks\.json$|adapters/[^/]+/hooks/)' }).Count
+          }
+          "changed=$($changed.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Script Pester tests (impacted)
+        if: steps.select.outputs.count != '0'
+        shell: pwsh
+        env:
+          TESTS: ${{ steps.select.outputs.tests }}
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue
           Install-Module Pester -Force -Scope CurrentUser -RequiredVersion 5.9.1
-          Invoke-Pester ./scripts -Output Detailed -CI
+          Invoke-Pester -Path ($env:TESTS -split ' ') -Output Detailed -CI
 
       # Error and Warning both fail the job (settings: PSScriptAnalyzerSettings.psd1).
+      # Skipped when no script changed: nothing new to analyze.
       - name: PSScriptAnalyzer (fails on Warning)
+        if: steps.select.outputs.count != '0'
         shell: pwsh
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -RequiredVersion 1.25.0
@@ -53,13 +103,56 @@ jobs:
         shell: pwsh
         run: |
           $fixture = './scripts/ticket/fixtures'
-          ./scripts/ticket/Assert-TicketArtifacts.ps1 -Ticket WI00001 -Phase start    -Root $fixture
+          ./scripts/ticket/Assert-TicketArtifacts.ps1 -Ticket WI00001 -Phase start  -Root $fixture
           ./scripts/ticket/Assert-TicketArtifacts.ps1 -Ticket WI00001 -Phase implement -Root $fixture
-          ./scripts/ticket/Assert-TicketArtifacts.ps1 -Ticket WI00001 -Phase close    -Root $fixture
+          ./scripts/ticket/Assert-TicketArtifacts.ps1 -Ticket WI00001 -Phase close  -Root $fixture
 
       # Every *.test.js runs, so a new test file cannot be left out of CI. Each file is
       # its own runner (not node:test), hence one node process per file.
       - name: Hook tests (core, Cursor and Claude bridges)
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem hooks/tests, adapters/claude/hooks/tests -Filter *.test.js | Sort-Object FullName)
+          if (-not $files.Count) { throw 'No hook test files found' }
+          $failed = @()
+          foreach ($f in $files) {
+            Write-Host "== $($f.Name)"
+            node $f.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $f.Name }
+          }
+          if ($failed.Count) { throw "Hook tests failed: $($failed -join ', ')" }
+
+  # Windows minutes bill at 2x and process starts are slow there, so this leg runs only
+  # what can differ by OS: the selected Pester files (all of them on main) and, when hook code
+  # changed or on main, the hook tests. A docs-only PR skips it.
+  windows:
+    name: agentic-flow (windows-latest)
+    needs: ubuntu
+    if: needs.ubuntu.outputs.count != '0' || needs.ubuntu.outputs.hooks == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.ubuntu.outputs.hooks == 'true'
+        with:
+          node-version: '24'
+
+      - name: Script Pester tests (impacted)
+        if: needs.ubuntu.outputs.count != '0'
+        shell: pwsh
+        env:
+          TESTS: ${{ needs.ubuntu.outputs.tests }}
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue
+          Install-Module Pester -Force -Scope CurrentUser -RequiredVersion 5.9.1
+          Invoke-Pester -Path ($env:TESTS -split ' ') -Output Detailed -CI
+
+      - name: Hook tests (core, Cursor and Claude bridges)
+        if: needs.ubuntu.outputs.hooks == 'true'
         shell: pwsh
         run: |
           $files = @(Get-ChildItem hooks/tests, adapters/claude/hooks/tests -Filter *.test.js | Sort-Object FullName)

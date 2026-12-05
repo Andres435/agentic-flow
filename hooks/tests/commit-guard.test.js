@@ -138,6 +138,109 @@ test("allows a commit that stages only an example, and pre-commit agrees", () =>
   assert.strictEqual(hook.status, 0, "pre-commit should allow: " + hook.stderr);
 });
 
+// git's own pre-commit covers the secret scan and the plans check when the clone's
+// core.hooksPath is its hooks/git-hooks, so the guard leaves both to git (one run per commit).
+// The fixture's hook is a shim onto the real pre-commit, so a real `git commit` proves git blocks.
+const SHIM_DIR = path.join(WORKFLOW, "hooks", "git-hooks");
+fs.mkdirSync(SHIM_DIR, { recursive: true });
+// Executable: outside Windows git skips a hook file without the execute bit.
+fs.writeFileSync(path.join(SHIM_DIR, "pre-commit"), "#!/usr/bin/env node\nrequire(" + JSON.stringify(PRE_COMMIT) + ");\n");
+fs.chmodSync(path.join(SHIM_DIR, "pre-commit"), 0o755);
+const ELSEWHERE = fs.mkdtempSync(path.join(os.tmpdir(), "hooks-elsewhere-"));
+fs.writeFileSync(path.join(ELSEWHERE, "pre-commit"), "#!/bin/sh\nexit 0\n");
+fs.chmodSync(path.join(ELSEWHERE, "pre-commit"), 0o755);
+
+function withHooksPath(value, fn) {
+  if (value) git(WORKFLOW, ["config", "core.hooksPath", value]);
+  try {
+    fn();
+  } finally {
+    spawnSync("git", ["-C", WORKFLOW, "config", "--unset", "core.hooksPath"]);
+  }
+}
+
+function realCommit(extra) {
+  return spawnSync(
+    "git",
+    ["-C", WORKFLOW, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "x"].concat(extra || []),
+    { encoding: "utf8", timeout: 30000 }
+  );
+}
+
+function withStagedPlan(fn) {
+  write(WORKFLOW, "plans/WI12346-manifest.json", "{}\n");
+  git(WORKFLOW, ["add", "-f", "plans/WI12346-manifest.json"]);
+  try {
+    fn();
+  } finally {
+    git(WORKFLOW, ["rm", "-q", "--cached", "plans/WI12346-manifest.json"]);
+  }
+}
+
+test("hooksPath = hooks/git-hooks: the guard leaves a staged plan to git, and git's pre-commit blocks it", () => {
+  withHooksPath("hooks/git-hooks", () =>
+    withStagedPlan(() => {
+      assert.strictEqual(decide({ command: 'git commit -m "x"', cwd: WORKFLOW }).action, "allow");
+      const r = realCommit();
+      assert.notStrictEqual(r.status, 0, "git commit should have been blocked by pre-commit");
+      assert.match(String(r.stderr), /WI12346-manifest\.json is staged/);
+    })
+  );
+});
+
+test("hooksPath = hooks/git-hooks: the guard leaves a secret to git, and git's pre-commit blocks it", () => {
+  const token = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9";
+  write(WORKFLOW, "notes/leak.txt", "token=" + token + "\n");
+  git(WORKFLOW, ["add", "notes/leak.txt"]);
+  try {
+    withHooksPath("hooks/git-hooks", () => {
+      assert.strictEqual(decide({ command: 'git commit -m "x"', cwd: WORKFLOW }).action, "allow");
+      const r = realCommit();
+      assert.notStrictEqual(r.status, 0, "git commit should have been blocked by pre-commit");
+      assert.ok(!String(r.stderr).includes(token), "pre-commit must not echo the token");
+    });
+  } finally {
+    git(WORKFLOW, ["rm", "-q", "--cached", "notes/leak.txt"]);
+  }
+});
+
+test("hooksPath = hooks/git-hooks but --no-verify / -n: the guard still denies", () => {
+  withHooksPath("hooks/git-hooks", () =>
+    withStagedPlan(() => {
+      assert.strictEqual(decide({ command: 'git commit --no-verify -m "x"', cwd: WORKFLOW }).action, "deny");
+      assert.strictEqual(decide({ command: 'git commit -n -m "x"', cwd: WORKFLOW }).action, "deny");
+      assert.strictEqual(decide({ command: 'git commit -anm "x"', cwd: WORKFLOW }).action, "deny");
+      assert.strictEqual(decide({ command: 'git -c core.hooksPath=x commit -m "x"', cwd: WORKFLOW }).action, "deny");
+    })
+  );
+});
+
+test("hooksPath unset: the guard runs the plans check", () => {
+  withHooksPath(null, () =>
+    withStagedPlan(() => assert.strictEqual(decide({ command: 'git commit -m "x"', cwd: WORKFLOW }).action, "deny"))
+  );
+});
+
+test("hooksPath pointing elsewhere: the guard runs the plans check", () => {
+  withHooksPath(ELSEWHERE, () =>
+    withStagedPlan(() => assert.strictEqual(decide({ command: 'git commit -m "x"', cwd: WORKFLOW }).action, "deny"))
+  );
+});
+
+test("a product repo is still scanned by the guard whatever its hooksPath", () => {
+  const token = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9";
+  write(PRODUCT, "leak.txt", "token=" + token + "\n");
+  git(PRODUCT, ["add", "leak.txt"]);
+  git(PRODUCT, ["config", "core.hooksPath", "hooks/git-hooks"]);
+  try {
+    assert.strictEqual(decide({ command: 'git commit -m "fix [WI1000]"', cwd: PRODUCT }).action, "deny");
+  } finally {
+    git(PRODUCT, ["config", "--unset", "core.hooksPath"]);
+    git(PRODUCT, ["rm", "-q", "--cached", "leak.txt"]);
+  }
+});
+
+fs.rmSync(ELSEWHERE, { recursive: true, force: true });
 fs.rmSync(TMP, { recursive: true, force: true });
 
 console.log("\n" + passed + " passed, " + failed + " failed");

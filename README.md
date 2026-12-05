@@ -110,8 +110,16 @@ scripts/Assert-DocBudget.ps1 -WarnOnly  # line budgets only
 | `SKILL.md` body | 500 lines | Move detail to `references/` |
 | `skills/*/playbooks/*.md` | 500 lines | Split by phase |
 | `_shared/*.md` | 150 lines | Move into the owning skill's `references/` |
-| `environments/*.md` | 120 lines | Split setup vs gotchas |
+| `environments/` cards, subfolders included | 120 lines | Split setup vs gotchas |
 | `adapters/claude/model-usage.md` | 70 lines | It is imported into every Claude session |
+
+**Tests before a push and in CI.** git's `pre-push` runs the flow gate, then only the Pester files the
+pushed changes can reach (`pwsh ./scripts/ticket/Select-ImpactedTests.ps1 -Run` runs the same set by
+hand), and only when the pushed commit is the checked-out HEAD; a push that only deletes remote refs
+passes. Leave the full `Invoke-Pester ./scripts` to CI on main. On a pull request CI runs the gate, the
+hook tests and the impacted Pester files on Ubuntu; Windows runs those files and, when hook code
+changed, the hook tests. A docs-only PR runs no Pester. A push to main (or the workflow's **Run
+workflow** button) runs everything on both.
 
 Human docs (`README.md`, `USER-MANUAL.md`, `MACHINE-SETUP.md`, `CUSTOMIZE.md`) and `AGENTS.md` are
 exempt. Before adding any always-on doc or MCP tool, read the token-class law in

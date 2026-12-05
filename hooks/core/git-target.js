@@ -51,7 +51,7 @@ function gitCalls(command, cwd, subcommand) {
     const re = /-C\s+("[^"]+"|'[^']+'|\S+)/g;
     let c;
     while ((c = re.exec(m[1] || "")) !== null) target = path.resolve(target, unquote(c[1]));
-    calls.push({ dir: target, args: (m[2] || "").trim() });
+    calls.push({ dir: target, args: (m[2] || "").trim(), opts: (m[1] || "").trim() });
   }
   return calls;
 }
@@ -71,6 +71,60 @@ function workflowRoot(dir) {
   return top;
 }
 
+// A call that skips git's own hook: `--no-verify` (git also takes a prefix such as --no-v),
+// or for commit its short form -n, alone or bundled (-an). A false match only means the IDE
+// guard runs the check itself, as it did before git's hooks covered it.
+const SKIPS_HOOK = {
+  "pre-push": /(?:^|\s)--no-v[a-z-]*(?=\s|$)/i,
+  "pre-commit": /(?:^|\s)(?:--no-v[a-z-]*|-[a-zA-Z]*n[a-zA-Z]*)(?=\s|$)/,
+};
+
+function samePath(a, b) {
+  const x = path.resolve(a);
+  const y = path.resolve(b);
+  return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * True when git itself runs this clone's hooks/git-hooks/<hook> for the call: root's
+ * core.hooksPath resolves to root/hooks/git-hooks (Install-GitPushHook.ps1 sets it), the hook
+ * file is there and runnable (executable outside Windows), and the call neither passes
+ * --no-verify nor overrides core.hooksPath with -c.
+ * The IDE guards then leave that check to git, so it runs once per commit or push and still
+ * blocks. Unset, pointing elsewhere, or unreadable: false, and the guard runs the check.
+ */
+function gitRunsHook(root, hook, call) {
+  if (/core\.hooksPath/i.test(String((call && call.opts) || ""))) return false;
+  const skip = SKIPS_HOOK[hook];
+  if (skip && skip.test(String((call && call.args) || ""))) return false;
+  const r = spawnSync("git", ["-C", root, "config", "--path", "--get", "core.hooksPath"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (r.error || r.status !== 0) return false;
+  const value = String(r.stdout || "").trim();
+  if (!value) return false;
+  const own = path.join(root, "hooks", "git-hooks");
+  // A relative hooksPath is relative to the top of the work tree the hook runs in.
+  if (!samePath(path.resolve(root, value), own)) return false;
+  return hookRunnable(path.join(own, hook));
+}
+
+/**
+ * True when git will run this hook file. Git for Windows runs any hook file; elsewhere git skips
+ * one without the execute bit (only a hint), so the guard must not leave the check to it.
+ */
+function hookRunnable(file, platform = process.platform) {
+  if (!fs.existsSync(file)) return false;
+  if (platform === "win32") return true;
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Staged plans/ paths outside the allow-list, relative to the repo root. */
 function stagedUserPlans(root) {
   const r = spawnSync("git", ["-C", root, "diff", "--cached", "--name-only", "--diff-filter=ACR", "--", "plans"], {
@@ -84,4 +138,4 @@ function stagedUserPlans(root) {
     .filter((s) => s && !PLANS_ALLOW.test(s));
 }
 
-module.exports = { gitCalls, workflowRoot, stagedUserPlans, unquote, PLANS_ALLOW, ASSERT_REL };
+module.exports = { gitCalls, workflowRoot, gitRunsHook, hookRunnable, stagedUserPlans, unquote, PLANS_ALLOW, ASSERT_REL };
