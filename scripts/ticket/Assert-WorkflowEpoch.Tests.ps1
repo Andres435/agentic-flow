@@ -116,3 +116,114 @@ Describe 'Workflow epoch id and re-rate' {
         ($out -join "`n") | Should -Match 'new workflow epoch'
     }
 }
+
+Describe 'Epoch churn warning' {
+    BeforeAll {
+        function New-ChurnRepo([string]$Name, [int]$Closes, [string]$ChangeMessage) {
+            $repo = Join-Path $TestDrive $Name
+            New-ContractRepo $repo
+            $old = Get-WorkflowEpochId -Root $repo
+            $rows = @(for ($i = 1; $i -le $Closes; $i++) { Get-Row ('WI0000{0}' -f $i) ('2026-09-0{0}' -f $i) $old })
+            Write-Ledger -Root $repo -Rows $rows
+            [System.IO.File]::WriteAllText((Join-Path $repo 'USER-MANUAL.md'), "v2`n", $script:Utf8)
+            & git -C $repo -c user.email=e@t -c user.name=e commit -q -am $ChangeMessage
+            return $repo
+        }
+    }
+
+    It 'warns, without failing, when the epoch before had fewer closes than the target' {
+        $repo = New-ChurnRepo 'churn' 2 'change the contract'
+        $s = Get-EpochStatus -Root $repo
+        $s.previousCloses | Should -Be 2
+        $s.closeTarget | Should -Be 5
+        $s.churn | Should -BeTrue
+        $out = & pwsh -NoProfile -NonInteractive -File $script:EpochScript -Root $repo 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($out -join "`n") | Should -Match '\[WARN\] epoch churn: .* 2 of 5 closes'
+    }
+
+    It 'reports an Epoch-Change trailer as info instead' {
+        $repo = New-ChurnRepo 'churn-trailer' 1 "change the contract`n`nEpoch-Change: batches two fixes into one epoch"
+        $out = & pwsh -NoProfile -NonInteractive -File $script:EpochScript -Root $repo 2>&1
+        $LASTEXITCODE | Should -Be 0
+        $text = $out -join "`n"
+        $text | Should -Match '\[INFO\] epoch change is deliberate'
+        $text | Should -Not -Match '\[WARN\]'
+    }
+
+    It 'stays quiet once the epoch before reached the target' {
+        $repo = New-ChurnRepo 'churn-done' 5 'change the contract'
+        (Get-EpochStatus -Root $repo).churn | Should -BeFalse
+    }
+
+    It 'stays quiet with no ledger (fresh clone, CI)' {
+        $repo = Join-Path $TestDrive 'churn-noledger'
+        New-ContractRepo $repo
+        (Get-EpochStatus -Root $repo).churn | Should -BeFalse
+    }
+
+    It 'fails when this branch changes the contract before the base epoch has its closes' {
+        $repo = Join-Path $TestDrive 'branch-churn'
+        New-ContractRepo $repo
+        & git -C $repo update-ref refs/remotes/origin/main HEAD
+        $base = Get-WorkflowEpochId -Root $repo
+        Write-Ledger -Root $repo -Rows @((Get-Row 'WI00001' '2026-09-01' $base), (Get-Row 'WI00002' '2026-09-02' $base))
+        [System.IO.File]::WriteAllText((Join-Path $repo 'USER-MANUAL.md'), "v2`n", $script:Utf8)
+        & git -C $repo -c user.email=e@t -c user.name=e commit -q -am 'change the contract'
+        $s = Get-EpochStatus -Root $repo
+        $s.baseEpoch | Should -Be $base
+        $s.baseCloses | Should -Be 2
+        $s.branchChurn | Should -BeTrue
+        $out = & pwsh -NoProfile -NonInteractive -File $script:EpochScript -Root $repo 2>&1
+        $LASTEXITCODE | Should -Be 1
+        ($out -join "`n") | Should -Match '\[FAIL\] epoch churn: this branch changes the watched contract .* 2 of 5 closes'
+    }
+
+    It 'passes a branch contract change that carries an Epoch-Change trailer' {
+        $repo = Join-Path $TestDrive 'branch-churn-trailer'
+        New-ContractRepo $repo
+        & git -C $repo update-ref refs/remotes/origin/main HEAD
+        $base = Get-WorkflowEpochId -Root $repo
+        Write-Ledger -Root $repo -Rows @((Get-Row 'WI00001' '2026-09-01' $base))
+        [System.IO.File]::WriteAllText((Join-Path $repo 'USER-MANUAL.md'), "v2`n", $script:Utf8)
+        & git -C $repo -c user.email=e@t -c user.name=e commit -q -am "change`n`nEpoch-Change: user-approved batch"
+        $out = & pwsh -NoProfile -NonInteractive -File $script:EpochScript -Root $repo 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($out -join "`n") | Should -Match '\[INFO\] epoch change is deliberate'
+    }
+
+    It 'passes a branch that leaves the watched contract alone even when main churned' {
+        $repo = Join-Path $TestDrive 'branch-clean'
+        New-ContractRepo $repo
+        $old = Get-WorkflowEpochId -Root $repo
+        Write-Ledger -Root $repo -Rows @((Get-Row 'WI00001' '2026-09-01' $old))
+        [System.IO.File]::WriteAllText((Join-Path $repo 'USER-MANUAL.md'), "v2`n", $script:Utf8)
+        & git -C $repo -c user.email=e@t -c user.name=e commit -q -am 'main changed it'
+        & git -C $repo update-ref refs/remotes/origin/main HEAD
+        [System.IO.File]::WriteAllText((Join-Path $repo 'other.md'), "x`n", $script:Utf8)
+        & git -C $repo add other.md
+        & git -C $repo -c user.email=e@t -c user.name=e commit -q -m 'unwatched change'
+        (Get-EpochStatus -Root $repo).branchChurn | Should -BeFalse
+        & pwsh -NoProfile -NonInteractive -File $script:EpochScript -Root $repo 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'passes once the base epoch reached the target' {
+        $repo = Join-Path $TestDrive 'branch-churn-done'
+        New-ContractRepo $repo
+        & git -C $repo update-ref refs/remotes/origin/main HEAD
+        $base = Get-WorkflowEpochId -Root $repo
+        Write-Ledger -Root $repo -Rows @(for ($i = 1; $i -le 5; $i++) { Get-Row ('WI0000{0}' -f $i) ('2026-09-0{0}' -f $i) $base })
+        [System.IO.File]::WriteAllText((Join-Path $repo 'USER-MANUAL.md'), "v2`n", $script:Utf8)
+        & git -C $repo -c user.email=e@t -c user.name=e commit -q -am 'change'
+        & pwsh -NoProfile -NonInteractive -File $script:EpochScript -Root $repo 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'reads epochCloseTarget from profile.json' {
+        $repo = Join-Path $TestDrive 'churn-target'
+        New-Item -ItemType Directory -Path $repo -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $repo 'profile.json'), '{"epochCloseTarget":2}', $script:Utf8)
+        Get-EpochCloseTarget -Root $repo | Should -Be 2
+    }
+}

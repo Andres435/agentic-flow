@@ -71,6 +71,7 @@ For each selected repo (working-tree mode):
    stop and report. Do not stamp Ready.
 3. Review `git diff HEAD -- <tracked candidates>` plus the contents of untracked candidates.
    A file is clean when no Blocker or Major cites it. Minor and Nit do not hold it.
+   When the candidates include `.ps1`/`.psm1` or pipeline YAML, run `.\.cursor\scripts\ticket\Assert-DiffScriptLint.ps1 -RepoPath <resolved path> -Base <base branch>`: each hit is a **Major** on that file (SonarCloud flags it on the PR).
 4. After the verdict, before the stamp:
    - Clean candidate → `git add -- <path>`
    - Blocker or Major cites it → `git restore --staged -- <path>` (the working-tree edit stays)

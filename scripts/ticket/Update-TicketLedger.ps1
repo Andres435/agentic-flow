@@ -24,7 +24,8 @@
     bug | feature | spike | refactor.
 
 .PARAMETER Closed
-    Close date (yyyy-MM-dd). Defaults to today.
+    Close date (yyyy-MM-dd). Defaults to the manifest's close stamp as a local date
+    (reclosedAtUtc when reopened, else completedAtUtc, else parkedAtUtc), then to today.
 
 .PARAMETER Mode
     branch | worktree | investigate. Defaults to whatever Resolve-TicketRoot.ps1 reports. A spike records investigate.
@@ -67,9 +68,10 @@
     without changing any ticket's values.
 
 .PARAMETER Regenerate
-    Recompute Reopened, Days and PRFind for every existing row from that ticket's
+    Recompute Reopened, Days, PRFind and USD for every existing row from that ticket's
     manifest in plans/, changing no other cell. A row whose manifest is missing is
-    left alone. Those three columns are never typed: they always come from manifests.
+    left alone. Those columns are never typed: they always come from manifests.
+    USD is the sum of manifest cost.<session>.usd, 2 decimals, blank when none.
 
 .PARAMETER Remove
     Delete this ticket's row. For a row entered by mistake -- the file itself must
@@ -192,13 +194,13 @@ if (-not (Test-Path -LiteralPath $PlansDir)) { New-Item -ItemType Directory -Pat
 # The epoch comes from the workflow that ran the close (this script's own clone), not -Root.
 $EpochId = Get-WorkflowEpochId -Root (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
 
-$Columns = @('Ticket', 'Type', 'Closed', 'Mode', 'Hours', 'Pts', 'E', 'C', '$tok', 'CtxS%', 'CtxR%', 'Ctx%', 'PR', 'Lanes', 'Epoch', 'Reopened', 'Days', 'PRFind', 'Outcome')
+$Columns = @('Ticket', 'Type', 'Closed', 'Mode', 'Hours', 'Pts', 'E', 'C', '$tok', 'CtxS%', 'CtxR%', 'Ctx%', 'PR', 'Lanes', 'Epoch', 'Reopened', 'Days', 'PRFind', 'USD', 'Outcome')
 
 function New-LedgerRow {
     param([string]$Ticket, [string]$Type, [string]$Closed, [string]$Mode,
           [string]$Hours, [string]$Pts, [string]$E, [string]$C, [string]$Tok,
           [string]$CtxS, [string]$CtxR, [string]$Ctx, [string]$Pr, [string]$Lanes, [string]$Epoch,
-          [string]$Reopened = '', [string]$Days = '', [string]$PRFind = '', [string]$Outcome = '')
+          [string]$Reopened = '', [string]$Days = '', [string]$PRFind = '', [string]$USD = '', [string]$Outcome = '')
     [pscustomobject]@{
         Ticket = $Ticket
         Type   = $Type
@@ -218,6 +220,7 @@ function New-LedgerRow {
         Reopened = $Reopened
         Days   = $Days
         PRFind = $PRFind
+        USD    = $USD
         Outcome = $Outcome
     }
 }
@@ -228,6 +231,10 @@ function Convert-LedgerCells {
     # Legacy 11-col: Ticket..$tok, Ctx%, PR → insert empty CtxS% CtxR% before Ctx%.
     if ($c.Count -eq 11) {
         $c = @($c[0..8]) + @('', '') + @($c[9], $c[10])
+    }
+    # 19-cell rows predate USD: insert a blank before Outcome (the last cell).
+    if ($c.Count -eq 19) {
+        $c = @($c[0..17]) + @('') + @($c[18])
     }
     if ($c.Count -lt $Columns.Count) {
         $c = @($c) + @('') * ($Columns.Count - $c.Count)
@@ -300,7 +307,7 @@ function ConvertTo-UtcInstant {
 }
 
 # Objective outcome columns, computed from plans/<key>-manifest.json and never typed.
-# Returns $null when there is no readable manifest; otherwise Reopened/Days/PRFind, each '' when its field is absent.
+# Returns $null when there is no readable manifest; otherwise Reopened/Days/PRFind/USD/Closed, each '' when its field is absent.
 function Get-ManifestOutcomes {
     param([string]$TicketKey)
     $mfPath = Join-Path $PlansDir "$TicketKey-manifest.json"
@@ -309,7 +316,19 @@ function Get-ManifestOutcomes {
         $mf = Get-Content -LiteralPath $mfPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if (-not $mf) { return $null }
         $names = @($mf.PSObject.Properties.Name)
-        $out = @{ Reopened = ''; Days = ''; PRFind = '' }
+        $out = @{ Reopened = ''; Days = ''; PRFind = ''; USD = ''; Closed = '' }
+
+        # USD: sum of cost.<session>.usd (Set-TicketCtxPct.ps1); blank when none is a number.
+        if (($names -contains 'cost') -and $mf.cost) {
+            $sum = 0.0; $any = $false
+            foreach ($p in $mf.cost.PSObject.Properties) {
+                $entry = $p.Value
+                if (-not $entry -or -not ($entry.PSObject.Properties.Name -contains 'usd') -or $null -eq $entry.usd) { continue }
+                $v = 0.0
+                if ([double]::TryParse([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $entry.usd), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $sum += $v; $any = $true }
+            }
+            if ($any) { $out.USD = ([math]::Round($sum, 2, [MidpointRounding]::AwayFromZero)).ToString('F2', [System.Globalization.CultureInfo]::InvariantCulture) }
+        }
 
         $reopened = $false
         if ($names -contains 'reopenedAtUtc') {
@@ -317,13 +336,16 @@ function Get-ManifestOutcomes {
             $out.Reopened = if ($reopened) { 'yes' } else { 'no' }
         }
 
+        $end = $null
+        if ($reopened -and $names -contains 'reclosedAtUtc') { $end = ConvertTo-UtcInstant $mf.reclosedAtUtc }
+        if (-not $end -and $names -contains 'completedAtUtc') { $end = ConvertTo-UtcInstant $mf.completedAtUtc }
+        # A parked ticket has no completedAtUtc: its span runs to the park stamp.
+        if (-not $end -and $names -contains 'parkedAtUtc') { $end = ConvertTo-UtcInstant $mf.parkedAtUtc }
+        # Closed is the day the ticket left (local, like the Get-Date fallback), not the day the row was written.
+        if ($end) { $out.Closed = $end.ToLocalTime().ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) }
+
         if ($names -contains 'startedAtUtc') {
             $start = ConvertTo-UtcInstant $mf.startedAtUtc
-            $end = $null
-            if ($reopened -and $names -contains 'reclosedAtUtc') { $end = ConvertTo-UtcInstant $mf.reclosedAtUtc }
-            if (-not $end -and $names -contains 'completedAtUtc') { $end = ConvertTo-UtcInstant $mf.completedAtUtc }
-            # A parked ticket has no completedAtUtc: its span runs to the park stamp.
-            if (-not $end -and $names -contains 'parkedAtUtc') { $end = ConvertTo-UtcInstant $mf.parkedAtUtc }
             if ($start -and $end -and $end -ge $start) {
                 $out.Days = ([math]::Round(($end - $start).TotalDays, 1, [MidpointRounding]::AwayFromZero)).ToString('F1', [System.Globalization.CultureInfo]::InvariantCulture)
             }
@@ -352,7 +374,7 @@ if (Test-Path -LiteralPath $OutPath) {
         $rows.Add((New-LedgerRow -Ticket $cells[0] -Type $cells[1] -Closed $cells[2] -Mode $cells[3] `
             -Hours $cells[4] -Pts $cells[5] -E $cells[6] -C $cells[7] -Tok $cells[8] `
             -CtxS $cells[9] -CtxR $cells[10] -Ctx $cells[11] -Pr $cells[12] -Lanes $cells[13] -Epoch $cells[14] `
-            -Reopened $cells[15] -Days $cells[16] -PRFind $cells[17] -Outcome $cells[18]))
+            -Reopened $cells[15] -Days $cells[16] -PRFind $cells[17] -USD $cells[18] -Outcome $cells[19]))
     }
 }
 $ratedEpochs = @(Get-LedgerRatedEpochs -LedgerPath $OutPath)
@@ -411,6 +433,7 @@ elseif ($Regenerate) {
         $r.Reopened = $o.Reopened
         $r.Days = $o.Days
         $r.PRFind = $o.PRFind
+        $r.USD = $o.USD
         $filled++
     }
     Write-Host "Regenerated outcome columns for $filled of $($rows.Count) row(s)." -ForegroundColor Cyan
@@ -427,9 +450,6 @@ elseif (-not $Rewrite -and -not $MarkRated) {
         Write-Host "Removed $($gone.Count) row(s) for $key." -ForegroundColor Yellow
     }
     else {
-
-    $closedDate = Get-Blank $Closed
-    if (-not $closedDate) { $closedDate = Get-Date -Format 'yyyy-MM-dd' }
 
     $resolvedMode = Get-Blank $Mode
     if (-not $resolvedMode) {
@@ -460,7 +480,12 @@ elseif (-not $Rewrite -and -not $MarkRated) {
     }
 
     $outcomes = Get-ManifestOutcomes -TicketKey $key
-    if (-not $outcomes) { $outcomes = @{ Reopened = ''; Days = ''; PRFind = '' } }
+    if (-not $outcomes) { $outcomes = @{ Reopened = ''; Days = ''; PRFind = ''; USD = ''; Closed = '' } }
+
+    # -Closed wins; else the manifest's close (or park) stamp; else today.
+    $closedDate = Get-Blank $Closed
+    if (-not $closedDate) { $closedDate = $outcomes.Closed }
+    if (-not $closedDate) { $closedDate = Get-Date -Format 'yyyy-MM-dd' }
 
     $rows.Add((New-LedgerRow -Ticket $key -Type (Get-Blank $Type) -Closed $closedDate `
         -Mode $resolvedMode -Hours (Get-Blank $Hours) -Pts (Get-Blank $Points) `
@@ -472,7 +497,7 @@ elseif (-not $Rewrite -and -not $MarkRated) {
         -Pr (Get-Blank $Pr) `
         -Lanes (Get-Blank $lanesValue) `
         -Epoch $EpochId `
-        -Reopened $outcomes.Reopened -Days $outcomes.Days -PRFind $outcomes.PRFind `
+        -Reopened $outcomes.Reopened -Days $outcomes.Days -PRFind $outcomes.PRFind -USD $outcomes.USD `
         -Outcome $(if ($Outcome -eq 'completed') { '' } else { Get-Blank $Outcome })))
     }
 }
@@ -498,6 +523,11 @@ $dayVals = @($rows | ForEach-Object { $_.Days } | Where-Object { $_ -match '^\d+
 $avgDays = if ($dayVals.Count) {
     ([math]::Round((($dayVals | Measure-Object -Average).Average), 1, [MidpointRounding]::AwayFromZero)).ToString('F1', [System.Globalization.CultureInfo]::InvariantCulture)
 } else { 'n/a' }
+$usdVals = @($rows | ForEach-Object { $_.USD } | Where-Object { $_ -match '^\d+(\.\d+)?$' } |
+    ForEach-Object { [double]::Parse($_, [System.Globalization.CultureInfo]::InvariantCulture) })
+$avgUsd = if ($usdVals.Count) {
+    ([math]::Round((($usdVals | Measure-Object -Average).Average), 2, [MidpointRounding]::AwayFromZero)).ToString('F2', [System.Globalization.CultureInfo]::InvariantCulture)
+} else { 'n/a' }
 $scoredCount = @($rows | Where-Object { $_.E -match '^\d$' }).Count
 $avgCtxS = Measure-Ctx 'CtxS'
 $avgCtxR = Measure-Ctx 'CtxR'
@@ -518,9 +548,9 @@ $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('`/implement` is not recorded. This file is user-local (never committed); see')
 [void]$sb.AppendLine('`plans/examples/ticket-ledger.example.md` for its shape.')
 [void]$sb.AppendLine('')
-[void]$sb.AppendLine('| Tickets | Scored | Avg E | Avg C | Avg $tok | Avg CtxS% | Avg CtxR% | Avg Ctx% | Reopened | Avg Days |')
-[void]$sb.AppendLine('|---|---|---|---|---|---|---|---|---|---|')
-[void]$sb.AppendLine("| $($rows.Count) | $scoredCount | $(Measure-Axis 'E') | $(Measure-Axis 'C') | $(Measure-Axis 'Tok') | $avgCtxS | $avgCtxR | $avgCtx | $reopenedCount | $avgDays |")
+[void]$sb.AppendLine('| Tickets | Scored | Avg E | Avg C | Avg $tok | Avg CtxS% | Avg CtxR% | Avg Ctx% | Reopened | Avg Days | Avg USD |')
+[void]$sb.AppendLine('|---|---|---|---|---|---|---|---|---|---|---|')
+[void]$sb.AppendLine("| $($rows.Count) | $scoredCount | $(Measure-Axis 'E') | $(Measure-Axis 'C') | $(Measure-Axis 'Tok') | $avgCtxS | $avgCtxR | $avgCtx | $reopenedCount | $avgDays | $avgUsd |")
 $branchScored = @($sorted | Where-Object { $_.Mode -eq 'branch' -and $_.E -match '^\d$' })
 $coverageWindow = @($branchScored | Select-Object -Last 11)
 $coverageHave = @($coverageWindow | Where-Object { $_.CtxS -match '^~?\d+$' }).Count
@@ -532,7 +562,8 @@ $coverageLabel = if ($coverageOf -ge 11) { "last $coverageOf" } else { "$coverag
 # Epoch: the workflow contract a row closed under. Compare rows within one epoch only.
 [void]$sb.AppendLine('`Epoch` is the workflow contract a row closed under; compare rows within one epoch. Blank = before epochs were recorded.')
 [void]$sb.AppendLine('')
-[void]$sb.AppendLine('E, C and $tok are self-rated; Reopened, Days and PRFind are computed from manifests.')
+[void]$sb.AppendLine('E, C and $tok are self-rated; Reopened, Days, PRFind and USD are computed from manifests.')
+[void]$sb.AppendLine('`USD` is the hook-measured API-rate estimate of the chats stamped with `Set-TicketCtxPct.ps1` (start, implement, review, close), not a bill.')
 [void]$sb.AppendLine('`Outcome` is blank for a ticket closed through `/complete-task`; `more-info` or `closed-by-ado` is a parked ticket (no scorecard, hours exclude the idle gap).')
 if ($ratedEpochs.Count) {
     [void]$sb.AppendLine('')
@@ -542,7 +573,7 @@ if ($ratedEpochs.Count) {
 [void]$sb.AppendLine('| ' + ($Columns -join ' | ') + ' |')
 [void]$sb.AppendLine('|' + ('---|' * $Columns.Count))
 foreach ($r in $sorted) {
-    [void]$sb.AppendLine("| $($r.Ticket) | $($r.Type) | $($r.Closed) | $($r.Mode) | $($r.Hours) | $($r.Pts) | $($r.E) | $($r.C) | $($r.Tok) | $($r.CtxS) | $($r.CtxR) | $($r.Ctx) | $($r.PR) | $($r.Lanes) | $($r.Epoch) | $($r.Reopened) | $($r.Days) | $($r.PRFind) | $($r.Outcome) |")
+    [void]$sb.AppendLine("| $($r.Ticket) | $($r.Type) | $($r.Closed) | $($r.Mode) | $($r.Hours) | $($r.Pts) | $($r.E) | $($r.C) | $($r.Tok) | $($r.CtxS) | $($r.CtxR) | $($r.Ctx) | $($r.PR) | $($r.Lanes) | $($r.Epoch) | $($r.Reopened) | $($r.Days) | $($r.PRFind) | $($r.USD) | $($r.Outcome) |")
 }
 
 # UTF-8 with NO BOM. Set-Content -Encoding utf8 on PS 5.1 emits a BOM, which then
