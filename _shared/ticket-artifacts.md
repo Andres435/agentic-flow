@@ -84,7 +84,7 @@ scripts/ticket/Assert-TicketArtifacts.ps1 -Ticket <ticket> -Phase start
   row are written *during* `complete-task`, so a load-time close gate always fails.
 - `complete-task` runs `-Phase close` inside the retrospective, as the last step of `scripts/ticket/Close-Ticket.ps1` (close stamp, hours, ctx, ledger row, then the gate), after the user approved.
   A non-spike close also requires, for each local affected repo:
-  - `verify.repos.<repo>` on the manifest with boolean `pass: true` and `evidence` (the test-output file hash, `.trx` counts; `scripts/ticket/Set-VerifyReceipt.ps1 -Evidence`), taken on the work that ships (its `headSha` and fingerprint follow the review stamp's rule, so tests run before a later fix fail);
+  - `verify.repos.<repo>` on the manifest with boolean `pass: true` and `evidence` (the test-output file hash, `.trx` counts; `scripts/ticket/Set-VerifyReceipt.ps1 -Evidence`), taken on the work that ships (its `headSha` and fingerprint follow the review stamp's rule, so tests run before a later fix fail). `tests: not-run` passes only when the repo's change is docs, or SSDT tables (`Tables/*.sql`) and `.sqlproj`; a procedure, function, view or deploy script needs tests;
   - a `reviewReady` entry (`scripts/ticket/Set-ReviewReady.ps1`) with verdict Ready, Ready with fixes, or
     No change. When the repo path exists, the reviewed work must still be there: the staged diff,
     or the first-parent commits since the stamp's `headSha`. A later merge of the base branch is

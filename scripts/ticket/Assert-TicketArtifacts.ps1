@@ -604,6 +604,14 @@ function Test-DocsOnlyPath {
     return $false
 }
 
+# SSDT table definitions and the project file have no test project, so a not-run receipt is honest
+# for a change that is only these. Procedures, functions, views and deploy scripts hold logic and do not qualify.
+function Test-SchemaOnlyPath {
+    param([string]$Path)
+    $p = $Path -replace '\\', '/'
+    return ($p -like '*.sqlproj') -or ($p -like '*/Tables/*.sql') -or ($p -like 'Tables/*.sql')
+}
+
 # A spike skips verify, review, and the Drive. That is right for an investigation and an
 # escape hatch for anything else, so the tracker's item type (manifest ticket.adoType) has to agree.
 function Test-SpikeClassification {
@@ -657,10 +665,10 @@ function Test-VerifyReceipt {
         $hasCheckout = $path -and (Test-Path -LiteralPath $path)
         if (($names -contains 'tests') -and ([string]$entry.tests -eq 'not-run')) {
             $why = if ($names -contains 'reason') { [string]$entry.reason } else { '' }
-            # "Not run" is honest only when there was nothing to test: a docs-only change.
+            # "Not run" is honest when there was nothing to test: a docs-only change, or only SSDT tables.
             if ($hasCheckout) {
                 $changedFiles = Get-WorkChangedFiles -RepoPath $path
-                $code = @($changedFiles | Where-Object { $_ -and -not (Test-DocsOnlyPath $_) })
+                $code = @($changedFiles | Where-Object { $_ -and -not (Test-DocsOnlyPath $_) -and -not (Test-SchemaOnlyPath $_) })
                 if ($null -ne $changedFiles -and $code.Count) {
                     $shown = ($code | Select-Object -First 3) -join ', '
                     $missing.Add("$label.repos.$($repo.repo) -- tests not run ($why) but the change touches code ($shown); run verify-repo, then Set-VerifyReceipt.ps1")

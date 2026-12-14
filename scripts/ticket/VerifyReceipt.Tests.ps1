@@ -115,6 +115,30 @@ Describe 'Set-VerifyReceipt' {
             Should -Throw '*not found*'
     }
 
+    It 'merges several trx files into one evidence file with summed counts' {
+        $root = New-ManifestRoot 'ev-multi'
+        & $script:Verify -Ticket WI00020 -Repo app -Tests pass -Sonar ok -Evidence (New-Trx 'api.trx' 5 5 0), (New-Trx 'data.trx' 3 3 0) -Root $root
+        $entry = (Get-Manifest $root).verify.repos.app
+        $entry.pass | Should -BeTrue
+        $entry.evidence.path | Should -Be 'plans/evidence/WI00020/app-verify.trx'
+        $entry.evidence.counts.total | Should -Be 8
+        $entry.evidence.counts.passed | Should -Be 8
+        $entry.evidence.sha256 | Should -Be (Get-FileHash -LiteralPath (Join-Path $root $entry.evidence.path) -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+
+    It 'refuses a pass when any one of several trx files has a failure' {
+        $root = New-ManifestRoot 'ev-multi-fail'
+        { & $script:Verify -Ticket WI00020 -Repo app -Tests pass -Sonar ok -Evidence (New-Trx 'm1.trx' 5 5 0), (New-Trx 'm2.trx' 3 2 1) -Root $root } |
+            Should -Throw '*1 failed*'
+        (Get-Manifest $root).PSObject.Properties.Name | Should -Not -Contain 'verify'
+    }
+
+    It 'refuses a list that mixes a log with trx files' {
+        $root = New-ManifestRoot 'ev-multi-log'
+        { & $script:Verify -Ticket WI00020 -Repo app -Tests pass -Sonar ok -Evidence (New-Trx 'm3.trx' 5 5 0), (New-Evidence 'm4.log') -Root $root } |
+            Should -Throw '*must all be .trx*'
+    }
+
     It 'refuses a pass whose trx has failures or zero tests, but records a fail' {
         $root = New-ManifestRoot 'ev-bad-trx'
         { & $script:Verify -Ticket WI00020 -Repo app -Tests pass -Sonar ok -Evidence (New-Trx 'f.trx' 4 3 1) -Root $root } |
