@@ -70,6 +70,7 @@ missing or ambiguous, ask before continuing.
 5. **Verify**
    - Scoped tests for touched areas only ([../../../_shared/test-verification.md](../../../_shared/test-verification.md));
      lints/diagnostics for edited files; static analysis on touched files when the project has it.
+   - When a fix touched a `.ps1`/`.psm1` or pipeline YAML, run `.\.cursor\scripts\ticket\Assert-DiffScriptLint.ps1 -RepoPath <repo path> -Base <base branch>` and fix every hit before asking to push.
    - If coverage or duplication changed, run the nearest local coverage/analysis task when feasible.
      Report prerequisites that are missing (tokens, SDK, restore) instead of broadening to a full run.
 

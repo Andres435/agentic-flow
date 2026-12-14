@@ -14,7 +14,7 @@ const path = require("path");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ctx-usage-"));
 process.env.TMO_CTX_USAGE_FILE = path.join(TMP, "usage.json");
 delete process.env.TMO_CONTEXT_WINDOW;
-const { record, fromTranscript, fromTokenUsage } = require("../core/context-usage.js");
+const { record, fromTranscript, fromTokenUsage, costFromTranscript } = require("../core/context-usage.js");
 const STOP_HOOK = path.join(__dirname, "..", "..", "adapters", "claude", "hooks", "context-usage.js");
 
 function transcript(name, rows) {
@@ -29,6 +29,7 @@ const assistant = (input, cacheCreate, cacheRead, extra) =>
       type: "assistant",
       message: {
         role: "assistant",
+        model: "claude-opus-5-5",
         usage: { input_tokens: input, cache_creation_input_tokens: cacheCreate, cache_read_input_tokens: cacheRead, output_tokens: 500 },
       },
     },
@@ -109,6 +110,45 @@ test("the Claude Stop hook records the session's measured value silently", () =>
   assert.strictEqual(String(r.stdout || "").trim(), "");
   const data = JSON.parse(fs.readFileSync(process.env.TMO_CTX_USAGE_FILE, "utf8"));
   assert.strictEqual(data.sessions["stop-1"].pct, 30);
+  assert.strictEqual(data.sessions["stop-1"].cost.tokens, 60500);
+});
+
+const priced = (id, model, input, output, extra) =>
+  Object.assign(
+    { type: "assistant", message: { id, model, role: "assistant", usage: { input_tokens: input, output_tokens: output } } },
+    extra || {}
+  );
+
+test("cost prices each model and counts a repeated message id once", () => {
+  const p = transcript("e.jsonl", [
+    priced("m1", "claude-opus-5-5", 1000000, 0),
+    priced("m1", "claude-opus-5-5", 1000000, 0),
+    priced("m2", "claude-haiku-5-5", 0, 1000000),
+  ]);
+  const c = costFromTranscript(p, null);
+  assert.strictEqual(c.tokens, 2000000);
+  assert.strictEqual(c.usd, 4.5); // opus 1M input $4 + haiku 1M output $0.50
+  assert.deepStrictEqual(c.unpriced, []);
+});
+
+test("cost includes subagent transcripts and reads only new lines on the next call", () => {
+  const p = transcript("f.jsonl", [priced("a", "claude-sonnet-5-5", 1000000, 0)]);
+  const sub = path.join(TMP, "f", "subagents");
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, "agent-1.jsonl"), JSON.stringify(priced("s", "claude-haiku-5-5", 1000000, 0)) + "\n");
+  const first = costFromTranscript(p, null);
+  assert.strictEqual(first.usd, 2.1);
+  fs.appendFileSync(p, JSON.stringify(priced("b", "claude-sonnet-5-5", 0, 100000)) + "\n");
+  const second = costFromTranscript(p, first);
+  assert.strictEqual(second.usd, 3.1);
+  assert.strictEqual(costFromTranscript(p, second).usd, 3.1);
+});
+
+test("an unknown model counts in tokens and is listed unpriced", () => {
+  const c = costFromTranscript(transcript("g.jsonl", [priced("x", "claude-opus-4-1", 10, 10)]), null);
+  assert.strictEqual(c.usd, null);
+  assert.strictEqual(c.tokens, 20);
+  assert.deepStrictEqual(c.unpriced, ["claude-opus-4-1"]);
 });
 
 fs.rmSync(TMP, { recursive: true, force: true });
