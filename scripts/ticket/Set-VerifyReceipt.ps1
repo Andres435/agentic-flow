@@ -44,12 +44,17 @@
     the source is left alone), and that path (relative to the folder holding plans/), its
     sha256, byte size and kind (trx|log) are recorded on the entry. A .trx also records counts (total, passed, failed); a pass
     is refused when failed > 0 or total is 0. Close re-hashes the file if it still exists.
+    Several .trx files (one per test project) are merged into one evidence file with summed
+    counters, so one failed test in any of them refuses a pass. A list cannot mix in a log.
 
 .PARAMETER Root
     Override the workflow repo root (tests).
 
 .EXAMPLE
     .\Set-VerifyReceipt.ps1 -Ticket TICKET-42 -Repo app -Tests pass -Sonar ok -Evidence TestResults/run.trx
+
+.EXAMPLE
+    .\Set-VerifyReceipt.ps1 -Ticket TICKET-42 -Repo app -Tests pass -Sonar ok -Evidence api.trx, data.trx
 #>
 
 [CmdletBinding()]
@@ -61,7 +66,7 @@ param(
     [string[]]$Failing,
     [string]$Reason,
     [string]$RepoPath,
-    [string]$Evidence,
+    [string[]]$Evidence,
     [string]$Root
 )
 
@@ -69,6 +74,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path (Join-Path $PSScriptRoot 'lib') 'ManifestFields.ps1')
+. (Join-Path (Join-Path $PSScriptRoot 'lib') 'TrxMerge.ps1')
 
 if ($Tests -eq 'not-run' -and [string]::IsNullOrWhiteSpace($Reason)) {
     throw "-Tests not-run needs -Reason (why no tests ran)."
@@ -83,13 +89,24 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
 
 $evidenceObj = $null
 if ($Tests -ne 'not-run') {
-    if ([string]::IsNullOrWhiteSpace($Evidence)) {
+    $evFiles = @($Evidence | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($evFiles.Count -eq 0) {
         throw "-Tests $Tests needs -Evidence <.trx or log file> so the result is backed by a file, not the agent's word."
     }
-    if (-not (Test-Path -LiteralPath $Evidence -PathType Leaf)) {
-        throw "Evidence file not found: $Evidence"
+    foreach ($f in $evFiles) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Evidence file not found: $f" }
     }
-    $evFull = (Resolve-Path -LiteralPath $Evidence).ProviderPath
+    $safeRepo = $Repo -replace '[^A-Za-z0-9._-]', '_'
+    $evDir = Join-Path (Join-Path (Split-Path -Parent $manifestPath) 'evidence') $Key
+    $evFull = (Resolve-Path -LiteralPath $evFiles[0]).ProviderPath
+    if ($evFiles.Count -gt 1) {
+        $notTrx = @($evFiles | Where-Object { $_ -notmatch '\.trx$' })
+        if ($notTrx.Count) { throw "Several -Evidence files must all be .trx to be merged; not a .trx: $($notTrx -join ', ')" }
+        New-Item -ItemType Directory -Path $evDir -Force | Out-Null
+        $evFull = Join-Path $evDir "$safeRepo-verify.trx"
+        Merge-TrxFile -Files @($evFiles | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath }) -Destination $evFull
+    }
+    $Evidence = $evFull
     $evKind = if ($evFull -match '\.trx$') { 'trx' } else { 'log' }
     $counts = $null
     if ($evKind -eq 'trx') {
@@ -111,8 +128,6 @@ if ($Tests -ne 'not-run') {
     # Keep the evidence in an evidence folder beside the manifest (plans/ or apps/<id>/plans/), one fixed name per ticket and
     # repo so a re-run overwrites the last result. The source stays where it was (tmp scratch).
     $evExt = [System.IO.Path]::GetExtension($evFull).ToLowerInvariant()
-    $safeRepo = $Repo -replace '[^A-Za-z0-9._-]', '_'
-    $evDir = Join-Path (Join-Path (Split-Path -Parent $manifestPath) 'evidence') $Key
     $evDest = Join-Path $evDir "$safeRepo-verify$evExt"
     New-Item -ItemType Directory -Path $evDir -Force | Out-Null
     $sameFile = (Test-Path -LiteralPath $evDest -PathType Leaf) -and

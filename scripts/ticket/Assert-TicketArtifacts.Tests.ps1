@@ -668,6 +668,36 @@ Describe 'Assert-TicketArtifacts -Phase close: context percents' {
             (Invoke-Assert -Root $docs -Phase 'prepush').Output | Should -Not -Match 'touches code'
         }
 
+        It 'accepts tests not-run for a schema-only SSDT change' {
+            $root = Join-Path $TestDrive 'not-run-sql'
+            New-StampedCloseRoot $root
+            $repo = Join-Path $root 'db'
+            New-WorkRepo $repo @('Database/dbo/Tables/Customer.sql', 'Database/Database.sqlproj')
+            Add-ManifestFields $root @{ affectedRepos = @([pscustomobject]@{ repo = 'db'; local = $true; path = $repo }) }
+            Set-VerifyJson $root '{ "repos": { "db": { "pass": true, "tests": "not-run", "reason": "schema-only" } } }'
+            (Invoke-Assert -Root $root -Phase 'prepush').Output | Should -Not -Match 'touches code'
+
+            $mixed = Join-Path $TestDrive 'not-run-sql-code'
+            New-StampedCloseRoot $mixed
+            $mixedRepo = Join-Path $mixed 'db'
+            New-WorkRepo $mixedRepo @('Database/dbo/Tables/Customer.sql', 'src/Loan.cs')
+            Add-ManifestFields $mixed @{ affectedRepos = @([pscustomobject]@{ repo = 'db'; local = $true; path = $mixedRepo }) }
+            Set-VerifyJson $mixed '{ "repos": { "db": { "pass": true, "tests": "not-run", "reason": "schema-only" } } }'
+            (Invoke-Assert -Root $mixed -Phase 'prepush').Output | Should -Match 'touches code \(src/Loan.cs\)'
+        }
+
+        It 'still wants tests for SSDT procedures and deploy scripts' {
+            $root = Join-Path $TestDrive 'not-run-sql-logic'
+            New-StampedCloseRoot $root
+            $repo = Join-Path $root 'db'
+            New-WorkRepo $repo @('Database/dbo/Stored Procedures/usp_GetCustomer.sql', 'Database/Scripts/PostDeployment.sql')
+            Add-ManifestFields $root @{ affectedRepos = @([pscustomobject]@{ repo = 'db'; local = $true; path = $repo }) }
+            Set-VerifyJson $root '{ "repos": { "db": { "pass": true, "tests": "not-run", "reason": "schema-only" } } }'
+            $out = (Invoke-Assert -Root $root -Phase 'prepush').Output
+            $out | Should -Match 'touches code'
+            $out | Should -Match 'usp_GetCustomer\.sql'
+        }
+
         It 'requires the frontend Drive only when UI files changed (profile uiGlobs)' {
             $utf8 = New-Object System.Text.UTF8Encoding($false)
             $profileJson = @{ repos = @(@{ name = 'app'; path = '.'; layers = @('backend', 'frontend') }); uiGlobs = @('*.tsx', '*.js') } | ConvertTo-Json -Depth 5
