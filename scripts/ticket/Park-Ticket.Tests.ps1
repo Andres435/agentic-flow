@@ -95,14 +95,14 @@ Describe 'Park-Ticket' {
         $cells = Get-LedgerCells $rows[0]
         $cells[5] | Should -BeNullOrEmpty   # Pts
         $cells[6] | Should -BeNullOrEmpty   # E
-        $cells[18] | Should -Be 'more-info'
+        $cells[19] | Should -Be 'more-info'
     }
 
     It 'records closed-by-ado with the default Closed state' {
         $root = New-TicketRoot 'ado'
         (Invoke-Park -Root $root -Outcome 'closed-by-ado').ExitCode | Should -Be 0
         (Get-Manifest $root).parkedState | Should -Be 'Closed'
-        (Get-LedgerCells @(Get-LedgerRows $root)[0])[18] | Should -Be 'closed-by-ado'
+        (Get-LedgerCells @(Get-LedgerRows $root)[0])[19] | Should -Be 'closed-by-ado'
     }
 
     It 'a repeat park keeps the first stamp and one row' {
@@ -228,7 +228,7 @@ Describe 'Resume-Ticket' {
         @($m.spans).Count | Should -Be 2
         $rows = @(Get-LedgerRows $root)
         $rows.Count | Should -Be 1
-        (Get-LedgerCells $rows[0])[18] | Should -BeNullOrEmpty
+        (Get-LedgerCells $rows[0])[19] | Should -BeNullOrEmpty
         (Get-LedgerCells $rows[0])[6] | Should -Be '4'
     }
 }

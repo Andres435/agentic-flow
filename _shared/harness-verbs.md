@@ -21,7 +21,8 @@ Skills, playbooks, and agents name a **verb**, never an IDE tool. Each adapter u
 - **`report-context`** — record this chat's context occupancy:
   `Set-TicketCtxPct.ps1 -Ticket <ticket> -Phase <start|review|close>`. Omit `-Percent` to use the
   value the IDE hook measured. Pass `-Percent` only when you can read a real number. Never invent
-  one; a blank is honest.
+  one; a blank is honest. A measured stamp also records the chat's `cost`; `-Phase implement`
+  records only that.
 - **`rename-chat`** (optional) — rename the chat to `<ticket> <phase>`. Only where the adapter
   supports it; otherwise skip silently.
 - **`search-x`** (optional) — search public posts on X. No API key. Skip silently where the

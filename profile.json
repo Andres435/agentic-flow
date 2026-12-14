@@ -41,6 +41,7 @@
     "services": []
   },
   "epochRerateAfter": 3,
+  "epochCloseTarget": 5,
   "slashCommands": [
     "engineering-mode",
     "start-ticket",

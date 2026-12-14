@@ -1,0 +1,7 @@
+{
+  "_comment": "USD per million tokens, Anthropic first-party API rates (claude-api skill table, cached 2026-10-06). cacheWrite is the 5-minute rate (1.25x input); haiku cacheRead assumes the usual 0.1x. An estimate of what the chats would cost at API rates, not a bill. Exact model ids only: an unlisted model is counted in tokens and reported as unpriced.",
+  "claude-fable-5-1": { "input": 10.0, "output": 50.0, "cacheWrite": 12.5, "cacheRead": 0.25 },
+  "claude-opus-5-5": { "input": 4.0, "output": 20.0, "cacheWrite": 5.0, "cacheRead": 0.2 },
+  "claude-sonnet-5-5": { "input": 2.0, "output": 10.0, "cacheWrite": 2.5, "cacheRead": 0.2 },
+  "claude-haiku-5-5": { "input": 0.1, "output": 0.5, "cacheWrite": 0.125, "cacheRead": 0.01 }
+}

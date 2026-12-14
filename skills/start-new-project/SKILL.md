@@ -20,7 +20,7 @@ A product that is several related repos (one workspace copy of this workflow) st
 
 - Copy another product's specialists, environment cards, or launch scripts.
 - Invent a framework or add keys `profile.json` does not already have.
-- Edit `slashCommands` or `epochRerateAfter` on the host `profile.json`.
+- Edit `slashCommands`, `epochRerateAfter` or `epochCloseTarget` on the host `profile.json`.
 - Overwrite a host profile whose `id` is no longer `customize-me` without asking first, when this
   clone is itself the product.
 - Start a ticket, a stack, or a browser.
@@ -54,7 +54,7 @@ After the user confirms the draft, write `stacks` as `{ "default": "all", "prese
 
 ### Host-as-product
 
-1. Root `profile.json` — replace only the product fields. Keep `slashCommands` and `epochRerateAfter`.
+1. Root `profile.json` — replace only the product fields. Keep `slashCommands`, `epochRerateAfter` and `epochCloseTarget`.
 2. `environments/local-dev.md` — replace the stub.
 3. `agents/fullstack-specialist.md` — replace the stub. Keep `name` and `description` frontmatter.
 4. `CUSTOMIZE.md` — check the three status boxes and fill **Choices**.

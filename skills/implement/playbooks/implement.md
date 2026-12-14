@@ -108,6 +108,10 @@ is missing.
      for the repos you touched; scope to the affected fixture, not the whole solution.
    - Static analysis only for repos that have a project key on the manifest; others are skipped, not
      failed.
+   - For each repo where you changed a `.ps1`/`.psm1` or a pipeline `.yml`, run
+     `.\.cursor\scripts\ticket\Assert-DiffScriptLint.ps1 -RepoPath <repo path> -Base <base branch>`
+     and fix every hit (or mark the line `# lint-ok: <reason>`). Code analyzers do not see scripts,
+     and SonarCloud does.
 
 6. **Converge — do not edit code in this pass**
    - After the last Work Plan step, compare the diff to the plan's **Behaviors** list (features) or
@@ -124,10 +128,12 @@ is missing.
      anything deliberately left out.
    - Tell the user to stage what they want reviewed, then run `/review-changes` in a **separate new
      chat**, then `/complete-task` in another new chat. Do **not** record `ctxPct.start` from this
-     command (`/implement` occupancy is not tracked). Do record the lane mix:
+     command (`/implement` occupancy is not tracked). Do record the lane mix and this chat's
+     measured cost (`-Phase implement` writes only `cost`; nothing when unmeasured):
 
      ```powershell
      .\.cursor\scripts\ticket\Set-TicketLanes.ps1 -Ticket <ticket> -Lanes "<fN/sN/dN inline:dN, or off>"
+     .\.cursor\scripts\ticket\Set-TicketCtxPct.ps1 -Ticket <ticket> -Phase implement
      ```
 
      Pass `off` when engineering mode was off; never invent a mix.
